@@ -1,0 +1,8 @@
+{
+  "name": "fleetline-api",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/server.js", "migrate": "node src/migrate.js", "test": "vitest run", "test:coverage": "vitest run --coverage" },
+  "dependencies": { "@grpc/grpc-js": "1.12.5", "@grpc/proto-loader": "0.7.13", "bcryptjs": "2.4.3", "express": "4.21.2", "ioredis": "5.4.2", "jsonwebtoken": "9.0.2", "pg": "8.13.1" },
+  "devDependencies": { "supertest": "7.0.0", "vitest": "2.1.8", "@vitest/coverage-v8": "2.1.8" }
+}

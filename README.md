@@ -1,0 +1,71 @@
+# Fleetline
+
+Book and track parcel shipments. Three services in one repo:
+
+| Service | Path | Protocol | Port | Needs |
+| --- | --- | --- | --- | --- |
+| `api` | `api/` | REST (Express) | 4000 | PostgreSQL, Redis, the `pricing` service |
+| `pricing` | `pricing/` | gRPC (`proto/pricing.proto`) | 50051 | — |
+| `web` | `web/` | Web UI (served by Express, calls the API) | 5173 | the `api` service |
+
+## Run it locally
+
+```bash
+docker compose up -d                       # PostgreSQL 16 and Redis 7 for local development
+cp api/.env.example api/.env               # then fill in the secrets
+cp pricing/.env.example pricing/.env
+cp web/.env.example web/.env
+(cd pricing && npm install && npm start)
+(cd api && npm install && npm run migrate && npm start)
+(cd web && npm install && npm start)      # http://localhost:5173
+```
+
+Each service reads its configuration from the environment and **refuses to start** when a required variable is missing. `.env` files are never committed.
+
+### Environment variables
+
+| Service | Variable | Required | Meaning |
+| --- | --- | --- | --- |
+| api | `DATABASE_URL` | yes | PostgreSQL connection string |
+| api | `REDIS_URL` | yes | Redis connection string (rate limiting) |
+| api | `JWT_SECRET` | yes, secret | Signs session tokens; at least 32 characters |
+| api | `PRICING_ADDR` | yes | `host:port` of the pricing gRPC service |
+| api | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | yes, secret | The operator account created at start-up |
+| api | `PORT` | no (4000) | HTTP port |
+| pricing | `FUEL_SURCHARGE_PCT` | yes | Fuel surcharge in percent, e.g. `12` |
+| pricing | `PRICING_PORT` | no (50051) | gRPC port |
+| web | `API_URL` | yes | Base URL of the api service |
+| web | `WEB_PORT` | no (5173) | HTTP port |
+
+## Business rules
+
+### Pricing (gRPC `fleetline.pricing.Pricing/Quote`)
+
+- Base price by zone: zone `A` $5.00, zone `B` $8.00, zone `C` $12.00. Any other zone is rejected with `INVALID_ARGUMENT`.
+- Weight costs $1.20 per kilogram. The weight must be more than 0 kg and at most 70 kg, otherwise `INVALID_ARGUMENT`.
+- Parcels of **20 kg or more** are heavy and add a flat $15.00 handling fee.
+- Express delivery adds 50% to (base + weight + heavy fee).
+- The fuel surcharge (`FUEL_SURCHARGE_PCT`) applies last, to the whole price. Every amount is rounded to cents.
+
+### Shipments (REST `api`)
+
+- Every `/shipments` call needs a signed-in user (`Authorization: Bearer <token>` from `POST /auth/login`); otherwise `401`.
+- `POST /shipments` creates a shipment with a unique `reference`. A reference that already exists is rejected with **`409`** (`reference_taken`). The price comes from the pricing service.
+- `GET /shipments?page=1&limit=20` lists shipments, newest first. **Pages start at 1**; `limit` is between 1 and 50.
+- `GET /shipments?status=cancelled` returns only shipments with that status.
+- Status moves forward only: `created` → `picked_up` → `in_transit` → `delivered` (`POST /shipments/:id/advance`).
+- A shipment can be cancelled (`POST /shipments/:id/cancel`) **only while it is `created`**, i.e. before pickup. Otherwise `409` (`cannot_cancel`).
+- Each user may make at most 120 requests per minute; above that, `429`.
+
+### Web UI
+
+- Sign in with the operator account.
+- The list shows shipments with their status; the status filter shows only shipments in that status, including **Cancelled**.
+- Booking a shipment shows its quoted price and adds it to the top of the list.
+
+## Tests
+
+```bash
+cd api && npm test
+cd pricing && npm test
+```

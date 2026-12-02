@@ -1,0 +1,8 @@
+{
+  "name": "fleetline-pricing",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/server.js", "test": "vitest run", "test:coverage": "vitest run --coverage" },
+  "dependencies": { "@grpc/grpc-js": "1.12.5", "@grpc/proto-loader": "0.7.13" },
+  "devDependencies": { "vitest": "2.1.8", "@vitest/coverage-v8": "2.1.8" }
+}
