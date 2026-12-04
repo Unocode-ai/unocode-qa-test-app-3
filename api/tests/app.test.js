@@ -325,4 +325,195 @@ describe('app', () => {
       expect(res.body.detail).toBe('bad zone');
     });
   });
+
+  describe('[B1.1] advance', () => {
+    const updateCall = (ctx) => ctx.pool.calls.find((c) => /^\s*update shipments/.test(c.sql));
+
+    it('[B1.1] advancing a created shipment updates it to picked_up and returns 200', async () => {
+      const ctx = await signedIn({ poolOpts: { shipments: [shipmentRow({ id: 5, status: 'created' })] } });
+      const res = await request(ctx.app).post('/shipments/5/advance').set(ctx.auth);
+      expect(res.status).toBe(200);
+      expect(res.body.shipment).toMatchObject({ id: 5, status: 'picked_up' });
+      expect(updateCall(ctx).params).toEqual(['picked_up', 5]);
+    });
+
+    it.each([
+      ['picked_up', 'in_transit'],
+      ['in_transit', 'delivered'],
+    ])('[B1.1] advancing a %s shipment moves it to %s', async (from, to) => {
+      const ctx = await signedIn({ poolOpts: { shipments: [shipmentRow({ id: 5, status: from })] } });
+      const res = await request(ctx.app).post('/shipments/5/advance').set(ctx.auth);
+      expect(res.status).toBe(200);
+      expect(res.body.shipment.status).toBe(to);
+      expect(updateCall(ctx).params).toEqual([to, 5]);
+    });
+  });
+
+  describe('[B1.2] advance a finished shipment', () => {
+    it('[B1.2] advancing a delivered shipment returns 409 cannot_advance and runs no update', async () => {
+      const ctx = await signedIn({ poolOpts: { shipments: [shipmentRow({ id: 5, status: 'delivered' })] } });
+      const res = await request(ctx.app).post('/shipments/5/advance').set(ctx.auth);
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({ error: 'cannot_advance' });
+      expect(ctx.pool.calls.some((c) => /^\s*update/.test(c.sql))).toBe(false);
+    });
+
+    it('[B1.2] advancing a cancelled shipment returns 409 cannot_advance and runs no update', async () => {
+      const ctx = await signedIn({ poolOpts: { shipments: [shipmentRow({ id: 5, status: 'cancelled' })] } });
+      const res = await request(ctx.app).post('/shipments/5/advance').set(ctx.auth);
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({ error: 'cannot_advance' });
+      expect(ctx.pool.calls.some((c) => /^\s*update/.test(c.sql))).toBe(false);
+    });
+  });
+
+  describe('[B1.3] advance unknown id / unauthenticated', () => {
+    it('[B1.3] advancing an unknown id returns 404 not_found', async () => {
+      const ctx = await signedIn({ poolOpts: { shipments: [] } });
+      const res = await request(ctx.app).post('/shipments/999/advance').set(ctx.auth);
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'not_found' });
+      expect(ctx.pool.calls.some((c) => /^\s*update/.test(c.sql))).toBe(false);
+    });
+
+    it('[B1.3] advancing without a token returns 401 unauthorized and touches no shipment', async () => {
+      const { app, pool } = setup({ pool: makePool({ shipments: [shipmentRow({ id: 5 })] }) });
+      const res = await request(app).post('/shipments/5/advance');
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: 'unauthorized' });
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('[B1.4] get by id', () => {
+    it('[characterisation] [B1.4] GET /shipments/:id returns the shipment in camelCase with numeric weightKg and price', async () => {
+      const ctx = await signedIn({ poolOpts: { shipments: [shipmentRow({ id: 5, weight_kg: '2.50', price: '19.90' })] } });
+      const res = await request(ctx.app).get('/shipments/5').set(ctx.auth);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        shipment: {
+          id: 5, reference: 'REF-1', recipient: 'Ann', zone: 'A', weightKg: 2.5, express: false,
+          price: 19.9, status: 'created', createdAt: '2024-01-01T00:00:00.000Z',
+        },
+      });
+      expect(typeof res.body.shipment.weightKg).toBe('number');
+      expect(typeof res.body.shipment.price).toBe('number');
+    });
+
+    it('[characterisation] [B1.4] GET /shipments/:id with an unknown id returns 404 not_found', async () => {
+      const ctx = await signedIn({ poolOpts: { shipments: [shipmentRow({ id: 5 })] } });
+      const res = await request(ctx.app).get('/shipments/999').set(ctx.auth);
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'not_found' });
+    });
+  });
+
+  describe('[B1.5] POST /shipments validation', () => {
+    it.each([
+      ['missing reference', { reference: undefined }, 'invalid_reference'],
+      ['blank reference', { reference: '   ' }, 'invalid_reference'],
+      ['reference of 41 characters', { reference: 'x'.repeat(41) }, 'invalid_reference'],
+      ['missing recipient', { recipient: '' }, 'invalid_recipient'],
+      ['unknown zone', { zone: 'Z' }, 'invalid_zone'],
+      ['missing zone', { zone: undefined }, 'invalid_zone'],
+      ['weight 70.01', { weightKg: 70.01 }, 'invalid_weight'],
+      ['weight 0', { weightKg: 0 }, 'invalid_weight'],
+      ['negative weight', { weightKg: -1 }, 'invalid_weight'],
+      ['non-numeric weight', { weightKg: 'heavy' }, 'invalid_weight'],
+    ])('[B1.5] %s returns 400 with the matching code without counting or pricing', async (_name, over, code) => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).post('/shipments').set(ctx.auth).send(validBody(over));
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: code });
+      expect(ctx.pool.calls.some((c) => /count\(\*\)/.test(c.sql))).toBe(false);
+      expect(ctx.pool.calls.some((c) => /^\s*insert/.test(c.sql))).toBe(false);
+      expect(ctx.pricing.quote).not.toHaveBeenCalled();
+    });
+
+    it('[B1.5] a weight of exactly 70 and a 40-character reference are accepted', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).post('/shipments').set(ctx.auth).send(validBody({ weightKg: 70, reference: 'x'.repeat(40) }));
+      expect(res.status).toBe(201);
+    });
+  });
+
+  describe('[B1.6] health', () => {
+    it('[characterisation] [B1.6] GET /health returns 200 {ok:true} when the pool query succeeds', async () => {
+      const { app, pool } = setup();
+      const res = await request(app).get('/health');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true });
+      expect(pool.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('[characterisation] [B1.6] GET /health returns 503 {ok:false} when the pool query rejects', async () => {
+      const pool = { query: vi.fn(async () => { throw new Error('db down'); }) };
+      const { app } = setup({ pool });
+      const res = await request(app).get('/health');
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({ ok: false });
+    });
+  });
+
+  describe('[B1.7] CORS', () => {
+    const origin = 'https://app.example.com';
+
+    it('[B1.7] a listed Origin gets access-control-allow-origin echoing it', async () => {
+      const { app } = setup({ config: { corsOrigins: [origin] } });
+      const res = await request(app).get('/health').set('Origin', origin);
+      expect(res.headers['access-control-allow-origin']).toBe(origin);
+    });
+
+    it('[B1.7] an unlisted Origin gets no access-control-allow-origin header', async () => {
+      const { app } = setup({ config: { corsOrigins: [origin] } });
+      const res = await request(app).get('/health').set('Origin', 'https://evil.example.com');
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('[B1.7] a request without an Origin gets no access-control-allow-origin header', async () => {
+      const { app } = setup({ config: { corsOrigins: [origin] } });
+      const res = await request(app).get('/health');
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('[B1.7] an OPTIONS request returns 204', async () => {
+      const { app } = setup({ config: { corsOrigins: [origin] } });
+      const res = await request(app).options('/shipments').set('Origin', origin);
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe(origin);
+    });
+
+    it('[B1.7] an OPTIONS request from an unlisted origin returns 204 without the allow-origin header', async () => {
+      const { app } = setup({ config: { corsOrigins: [origin] } });
+      const res = await request(app).options('/shipments').set('Origin', 'https://evil.example.com');
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+  });
+
+  describe('[B1.8] pricing request and stored price', () => {
+    it('[characterisation] [B1.8] uppercases the zone and passes express true only for boolean true', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).post('/shipments').set(ctx.auth).send(validBody({ zone: 'c', weightKg: '4.5', express: true }));
+      expect(res.status).toBe(201);
+      expect(ctx.pricing.quote).toHaveBeenCalledTimes(1);
+      expect(ctx.pricing.quote).toHaveBeenCalledWith({ zone: 'C', weightKg: 4.5, express: true });
+    });
+
+    it.each(['true', 1, 'yes', null])('[characterisation] [B1.8] express %j is passed to pricing as false', async (express) => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).post('/shipments').set(ctx.auth).send(validBody({ express }));
+      expect(res.status).toBe(201);
+      expect(ctx.pricing.quote).toHaveBeenCalledWith({ zone: 'B', weightKg: 3, express: false });
+    });
+
+    it('[characterisation] [B1.8] inserts the quoted total as the price', async () => {
+      const pricing = { quote: vi.fn(async () => ({ total: 99.5 })) };
+      const ctx = await signedIn({ pricing });
+      const res = await request(ctx.app).post('/shipments').set(ctx.auth).send(validBody());
+      const insert = ctx.pool.calls.find((c) => /^\s*insert into shipments/.test(c.sql));
+      expect(insert.params[5]).toBe(99.5);
+      expect(res.body.shipment.price).toBe(99.5);
+    });
+  });
 });
