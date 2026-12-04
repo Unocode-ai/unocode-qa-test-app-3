@@ -82,6 +82,8 @@ Each service reads its configuration from the environment and **refuses to start
 
 ## Tests
 
+Unit and integration tests live next to each service (`api/tests`, `pricing/tests`); end-to-end flows live in `e2e/tests` and run against a deployed environment:
+
 ```bash
 cd api && npm test
 cd pricing && npm test
