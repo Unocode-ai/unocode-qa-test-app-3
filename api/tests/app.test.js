@@ -516,4 +516,89 @@ describe('app', () => {
       expect(res.body.shipment.price).toBe(99.5);
     });
   });
+
+  describe('[B2] auth guard, list defaults and input edge cases', () => {
+    const shipmentCalls = (pool) => pool.calls.filter((c) => /shipments/.test(c.sql));
+
+    it('[B2.1] GET /shipments/1 without a token returns 401 unauthorized and runs no query', async () => {
+      const { app, pool } = setup();
+      const res = await request(app).get('/shipments/1');
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: 'unauthorized' });
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+
+    it('[B2.2] POST /shipments/1/cancel without a token returns 401 unauthorized and runs no update', async () => {
+      const { app, pool } = setup({ pool: makePool({ shipments: [shipmentRow()] }) });
+      const res = await request(app).post('/shipments/1/cancel');
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: 'unauthorized' });
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+
+    it('[characterisation] [B2.3] a valid token without the Bearer prefix is still accepted', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).get('/shipments').set('Authorization', ctx.token);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ shipments: [] });
+    });
+
+    it('[B2.4] GET /shipments with no query params uses limit 20 and status null, returning {shipments: []}', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).get('/shipments').set(ctx.auth);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ shipments: [] });
+      const list = shipmentCalls(ctx.pool)[0];
+      expect(list.params[0]).toBeNull();
+      expect(list.params[1]).toBe(20);
+    });
+
+    it('[B2.5] GET /shipments?limit=50 passes limit 50 to the query', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).get('/shipments?limit=50').set(ctx.auth);
+      expect(res.status).toBe(200);
+      expect(shipmentCalls(ctx.pool)[0].params[1]).toBe(50);
+    });
+
+    it('[B2.5] GET /shipments?limit=abc returns 400 invalid_limit', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).get('/shipments?limit=abc').set(ctx.auth);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_limit' });
+      expect(shipmentCalls(ctx.pool)).toHaveLength(0);
+    });
+
+    it('[characterisation] [B2.6] GET /shipments/abc queries with NaN and returns 404 not_found when no row', async () => {
+      const ctx = await signedIn();
+      const res = await request(ctx.app).get('/shipments/abc').set(ctx.auth);
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'not_found' });
+      const q = shipmentCalls(ctx.pool)[0];
+      expect(Number.isNaN(q.params[0])).toBe(true);
+    });
+
+    it('[B2.7] a rate-limited user gets 429 rate_limited on GET /shipments/:id and the database is not queried', async () => {
+      const ctx = await signedIn({ redis: makeRedis(120), poolOpts: { shipments: [shipmentRow()] } });
+      const res = await request(ctx.app).get('/shipments/1').set(ctx.auth);
+      expect(res.status).toBe(429);
+      expect(res.body).toEqual({ error: 'rate_limited' });
+      expect(shipmentCalls(ctx.pool)).toHaveLength(0);
+    });
+
+    it('[B2.7] a rate-limited user gets 429 rate_limited on cancel and no shipment query or update runs', async () => {
+      const ctx = await signedIn({ redis: makeRedis(120), poolOpts: { shipments: [shipmentRow()] } });
+      const res = await request(ctx.app).post('/shipments/1/cancel').set(ctx.auth);
+      expect(res.status).toBe(429);
+      expect(res.body).toEqual({ error: 'rate_limited' });
+      expect(shipmentCalls(ctx.pool)).toHaveLength(0);
+    });
+
+    it('[characterisation] [B2.8] login with a non-string password and a known email returns 401 invalid_credentials', async () => {
+      const user = await loginUser();
+      const { app } = setup({ pool: makePool({ users: [user] }) });
+      const res = await request(app).post('/auth/login').send({ email: user.email, password: 123 });
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: 'invalid_credentials' });
+    });
+  });
 });
