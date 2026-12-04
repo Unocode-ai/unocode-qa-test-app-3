@@ -102,3 +102,66 @@ describe('validateShipment', () => {
     expect(validateShipment({ ...valid, express: 'true' }).express).toBe(false);
   });
 });
+
+describe('rules defaults and edge inputs', () => {
+  it('[characterisation] [B3.1] nextStatus of an unknown status throws cannot_advance 409', () => {
+    expectRule(() => nextStatus('bogus'), 409, 'cannot_advance');
+  });
+
+  it('[B3.2] pageWindow with no arguments defaults to limit 20 without throwing', () => {
+    let result;
+    expect(() => {
+      result = pageWindow(undefined, undefined);
+    }).not.toThrow();
+    expect(result.limit).toBe(20);
+  });
+
+  it('[characterisation] [B3.3] pageWindow accepts numeric strings', () => {
+    expect(pageWindow('1', '50').limit).toBe(50);
+  });
+
+  it('[characterisation] [B3.4] validateShipment rejects undefined and null bodies', () => {
+    expectRule(() => validateShipment(undefined), 400, 'invalid_reference');
+    expectRule(() => validateShipment(null), 400, 'invalid_reference');
+  });
+
+  it('[characterisation] [B3.5] a 40-char reference padded with spaces is trimmed and accepted', () => {
+    const ref = 'x'.repeat(40);
+    expect(validateShipment({ ...valid, reference: `  ${ref}  ` }).reference).toBe(ref);
+  });
+
+  it('[characterisation] [B3.5] a 41-char reference after trimming is rejected', () => {
+    expectRule(
+      () => validateShipment({ ...valid, reference: ` ${'x'.repeat(41)} ` }),
+      400,
+      'invalid_reference',
+    );
+  });
+
+  it.each([
+    ['empty string', ''],
+    ['NaN', NaN],
+    ['abc', 'abc'],
+    ['undefined', undefined],
+    ['Infinity', Infinity],
+  ])('[B3.6] rejects weight %s', (_label, w) => {
+    expectRule(() => validateShipment({ ...valid, weightKg: w }), 400, 'invalid_weight');
+  });
+
+  it('[characterisation] [B3.7] lowercase zone is accepted and uppercased', () => {
+    expect(validateShipment({ ...valid, zone: 'b' }).zone).toBe('B');
+  });
+
+  it('[characterisation] [B3.7] empty zone and zone with leading space are rejected', () => {
+    expectRule(() => validateShipment({ ...valid, zone: '' }), 400, 'invalid_zone');
+    expectRule(() => validateShipment({ ...valid, zone: ' A' }), 400, 'invalid_zone');
+  });
+
+  it('[characterisation] [B3.8] blank reference is reported before blank recipient', () => {
+    expectRule(
+      () => validateShipment({ ...valid, reference: ' ', recipient: ' ' }),
+      400,
+      'invalid_reference',
+    );
+  });
+});
