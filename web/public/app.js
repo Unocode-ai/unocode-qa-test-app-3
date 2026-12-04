@@ -6,7 +6,7 @@ let token = sessionStorage.getItem('token');
 async function api(path, options = {}) {
   const res = await fetch(`/api${path}`, {
     ...options,
-    headers: { 'content-type': 'application/json', authorization: token ? `Bearer ${token}` : '' },
+    headers: { 'content-type': 'application/json', ...(token ? { 'x-session-token': token } : {}) },
   });
   const body = res.status === 204 ? {} : await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/auth/login') showSignin();
@@ -87,6 +87,17 @@ $('book-form').addEventListener('submit', async (e) => {
     $('book-message').textContent = `Could not book: ${err.message}`;
   }
 });
+
+// a banner on every deployment that isn't production
+api('/meta')
+  .then(({ environment }) => {
+    if (environment && environment !== 'production') {
+      const b = $('env-banner');
+      b.textContent = `${environment[0].toUpperCase()}${environment.slice(1)} environment`;
+      b.hidden = false;
+    }
+  })
+  .catch(() => {});
 
 $('status-filter').addEventListener('change', load);
 $('signout').addEventListener('click', showSignin);

@@ -16,8 +16,13 @@ export function createApp({ pool, redis, pricing, config }) {
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
-    res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('access-control-allow-headers', 'authorization, content-type');
+    // only the configured web front ends may call the API from a browser
+    const origin = req.headers.origin;
+    if (origin && (config.corsOrigins.includes('*') || config.corsOrigins.includes(origin))) {
+      res.setHeader('access-control-allow-origin', origin);
+      res.setHeader('vary', 'Origin');
+      res.setHeader('access-control-allow-headers', 'authorization, content-type');
+    }
     if (req.method === 'OPTIONS') return res.status(204).end();
     next();
   });
@@ -30,6 +35,9 @@ export function createApp({ pool, redis, pricing, config }) {
       res.status(503).json({ ok: false });
     }
   });
+
+  // which deployment this is, for the web UI's environment banner
+  app.get('/meta', (_req, res) => res.json({ environment: config.appEnv, maxShipmentsPerDay: config.maxShipmentsPerDay }));
 
   app.post('/auth/login', async (req, res) => {
     const email = String(req.body?.email ?? '').toLowerCase().trim();
@@ -76,6 +84,11 @@ export function createApp({ pool, redis, pricing, config }) {
 
   app.post('/shipments', auth, handle(async (req, res) => {
     const s = validateShipment(req.body);
+    const today = await pool.query(
+      `select count(*)::int as n from shipments where created_by = $1 and created_at >= date_trunc('day', now())`,
+      [req.userId],
+    );
+    if (today.rows[0].n >= config.maxShipmentsPerDay) throw new RuleError(429, 'daily_limit_reached');
     let price;
     try {
       price = (await pricing.quote({ zone: s.zone, weightKg: s.weightKg, express: s.express })).total;

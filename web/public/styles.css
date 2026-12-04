@@ -20,3 +20,5 @@ th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e6ebf0; }
 .badge { padding: 2px 8px; border-radius: 10px; background: #e8eef6; font-size: 13px; }
 .error { color: #b42318; }
 @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
+
+.env-banner { margin: 0; padding: 6px 16px; background: #fff4d6; color: #6b4e00; font-size: 14px; text-align: center; }

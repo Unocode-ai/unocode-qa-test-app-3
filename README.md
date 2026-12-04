@@ -31,11 +31,15 @@ Each service reads its configuration from the environment and **refuses to start
 | api | `JWT_SECRET` | yes, secret | Signs session tokens; at least 32 characters |
 | api | `PRICING_ADDR` | yes | `host:port` of the pricing gRPC service |
 | api | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | yes, secret | The operator account created at start-up |
+| api | `APP_ENV` | yes | `development`, `test` or `production`; the web UI shows a banner outside production |
+| api | `CORS_ORIGIN` | yes | Web front ends allowed to call the API from a browser, comma separated (`*` for any) |
+| api | `MAX_SHIPMENTS_PER_DAY` | yes | Bookings each user may make per day (UTC); more is rejected with `429` (`daily_limit_reached`) |
 | api | `PORT` | no (4000) | HTTP port |
 | pricing | `FUEL_SURCHARGE_PCT` | yes | Fuel surcharge in percent, e.g. `12` |
 | pricing | `PRICING_PORT` | no (50051) | gRPC port |
 | web | `API_URL` | yes | Base URL of the api service |
 | web | `WEB_PORT` | no (5173) | HTTP port |
+| web | `SITE_USERNAME`, `SITE_PASSWORD` | no, secret | A site password (HTTP basic auth) in front of the whole site |
 
 ## Business rules
 
@@ -56,12 +60,25 @@ Each service reads its configuration from the environment and **refuses to start
 - Status moves forward only: `created` → `picked_up` → `in_transit` → `delivered` (`POST /shipments/:id/advance`).
 - A shipment can be cancelled (`POST /shipments/:id/cancel`) **only while it is `created`**, i.e. before pickup. Otherwise `409` (`cannot_cancel`).
 - Each user may make at most 120 requests per minute; above that, `429`.
+- Each user may book at most `MAX_SHIPMENTS_PER_DAY` shipments per day (UTC); the next booking is rejected with `429` (`daily_limit_reached`).
+- `GET /meta` (no sign-in) returns `{ environment, maxShipmentsPerDay }`.
 
 ### Web UI
 
 - Sign in with the operator account.
 - The list shows shipments with their status; the status filter shows only shipments in that status, including **Cancelled**.
 - Booking a shipment shows its quoted price and adds it to the top of the list.
+
+## Deployments
+
+| Branch | Web (Vercel) | API and pricing (Railway) |
+| --- | --- | --- |
+| `main` | production | `production` environment |
+| `test` | test (branch deployment) | `test` environment |
+
+- The web front end deploys from `web/` (`vercel.json`): static files from `public/`, `/api/*` proxied to `API_URL` by `api/proxy.js`, and the site password checked by `middleware.js`.
+- The API and pricing services build from `api/Dockerfile` and `pricing/Dockerfile` (repo root as context, for `proto/`). The API reaches pricing over Railway's private network.
+- The browser sends its session token as `x-session-token` (the site password uses `Authorization`); the web service passes it on to the API as `Authorization: Bearer`.
 
 ## Tests
 

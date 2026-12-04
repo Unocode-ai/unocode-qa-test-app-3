@@ -38,7 +38,7 @@ if (isMain) {
   }
   const port = process.env.PRICING_PORT ?? '50051';
   const server = createServer(Number(pct));
-  server.bindAsync(`0.0.0.0:${port}`, grpc.ServerCredentials.createInsecure(), (err) => {
+  server.bindAsync(`[::]:${port}`, grpc.ServerCredentials.createInsecure(), (err) => {
     if (err) {
       console.error(err);
       process.exit(1);
